@@ -148,11 +148,11 @@ if(sourceContract != expectedSourceContract){
 
 ### 4. Topics Length Validation
 
-The `topics` length must be checked against the expected length.
+The `topics` length must be checked against the expected length. The length is in bytes: 32 per topic, including the event signature.
 
 ```solidity
 require(
-    topics_from_proof.length == EXPECTED_LENGTH,
+    topics.length == EXPECTED_NUM_TOPICS * 32,
     "Topics length does not match expected length"
 );
 ```
