@@ -139,7 +139,6 @@ Validate that the event was emitted by the expected contract:
 if(sourceContract != expectedSourceContract){
     revert invalidEmittingAddress();
 }
-)c;
 ```
 
 <Admonition type="warning">
@@ -148,11 +147,11 @@ if(sourceContract != expectedSourceContract){
 
 ### 4. Topics Length Validation
 
-The `topics` length must be checked against the expected length.
+The `topics` length must be checked against the expected length. The length is in bytes: 32 per topic, including the event signature.
 
 ```solidity
 require(
-    topics_from_proof.length == EXPECTED_LENGTH,
+    topics.length == EXPECTED_NUM_TOPICS * 32,
     "Topics length does not match expected length"
 );
 ```
@@ -187,6 +186,14 @@ require(topicsArray[0] == expectedSelector, "Invalid event signature");
 
 <Admonition type="warning">
 **Critical Security Check**: This ensures only `ValueSet` events are processed and prevents attacks from similar events with different parameter types. If skipped, events with different parameter types incorrectly processed, leading to corrupted event data.
+</Admonition>
+
+<Admonition type="info">
+**Changing the number of topics**: If your event has a different number of topics, update both the length check and the number of words read in the assembly block.
+</Admonition>
+
+<Admonition type="warning">
+**Indexed parameters**: The event signature hash does not include `indexed`. If the source contract ever emitted the same event with a different indexed layout, the two cannot be told apart.
 </Admonition>
 
 ### 6. Topics Array — Indexed Data Extraction
