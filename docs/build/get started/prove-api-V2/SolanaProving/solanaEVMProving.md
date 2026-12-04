@@ -78,7 +78,7 @@ let hash = hashv(&[&hashv(&[memo.as_bytes()]).0, &nonce.to_be_bytes()]);
 ## Important Notes for Log Emission
 
 - **Program Identity**: The logs must be emitted directly from the program you want to validate, not from a CPI call to another program.
-- **Runtime Program ID**: Always use `ctx.program_id` in your logs - this provides unforgeable program attribution and cannot be spoofed by attackers.
+- **Runtime Program ID**: Always use `ctx.program_id` in your logs - the program ID is set by the Solana runtime, so another program cannot log it as its own.
 - **Hash, Not Values**: The provable log carries only the hash. The EVM contract receives the values as normal arguments and checks them against it. This keeps the proof small and the check cheap, whatever the size of the values.
 - **Caller Input**: Do not put text from a caller in a provable log. Hash it, as above.
 - **Log Size**: Keep logs reasonably sized (< 500 bytes) to ensure they fit in the transaction receipt.
@@ -175,9 +175,9 @@ If your program logs more than one provable message in a transaction, the joined
 ## Program Attribution
 Including the runtime program ID binds each log to the program that emitted it, similar to how EVM events are bound to their emitting contract. It is checked at three levels:
 
-- Log-level: Program ID embedded within the log message (unforgeable runtime signature)
+- Log-level: Program ID embedded within the log message (set by the Solana runtime)
 - Request-level: Program ID specified in the proof request (explicit program targeting)
-- Validation-level: Program ID returned by Prover contract must match Program ID in logMessages (cryptographic consistency)
+- Validation-level: The program ID returned by the prover contract must be the program you trust
 
 **What this provides:**
 - `ctx.program_id` is provided by Solana's runtime and cannot be spoofed
