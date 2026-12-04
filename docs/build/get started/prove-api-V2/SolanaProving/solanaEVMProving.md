@@ -15,6 +15,12 @@ This Solana documentation section will follow this example: [solana-polymer-prov
 2. Generate a state proof using Polymer's API
 3. Verify the proof on an EVM chain using Polymer's prover contract
 
+:::warning Critical Security Check
+A Solana proof covers the text of your program's `Prove:` messages joined together. It does **not** cover how many messages there are or where one ends and the next starts. Whoever submits the proof can change how `validateSolLogs` splits the text into `logMessages`, and the proof still validates.
+
+Never treat one entry of `logMessages` as one message. Join them, check the exact length, and compare with values you already know, as in [Verifying the Message on EVM](#verifying-the-message-on-evm). If your contract reads `logMessages` entry by entry, or parses fields out of them, review it now.
+:::
+
 ## Log Format Requirements
 
 For logs to be properly recognized by Polymer, you must:
@@ -23,7 +29,7 @@ For logs to be properly recognized by Polymer, you must:
 2. Include the `Prove: program: {}` prefix in your log messages
 3. Include the runtime program ID i.e `ctx.program_id` in your log messages.
 4. Emit the log from the program that you want to validate
-5. Log the hash of your values, not the values themselves, so every message has the same length
+5. Give every provable message one fixed length. Logging a hash of your values, as below, is the recommended way. A fixed-size encoding (for example, always exactly 80 bytes as hex) also works. Never log text of varying length or text a caller chose.
 
 Here's the required log format in Rust:
 
@@ -81,12 +87,13 @@ let hash = hashv(&[&hashv(&[memo.as_bytes()]).0, &nonce.to_be_bytes()]);
 - **Runtime Program ID**: Always use `ctx.program_id` in your logs - this provides unforgeable program attribution and cannot be spoofed by attackers.
 - **Hash, Not Values**: The provable log carries only the hash. The EVM contract receives the values as normal arguments and checks them against it. This keeps the proof small and the check cheap, whatever the size of the values.
 - **Caller Input**: Do not put text from a caller in a provable log. Hash it, as above.
+- **One Destination Chain**: The same proof validates on every EVM chain where Polymer's prover is deployed. If your contract is deployed on more than one chain, put the destination chain ID among the hashed values, and on EVM use `block.chainid` when you compute the expected hash. Then a proof can only be used on the chain it was meant for.
 - **Log Size**: Keep logs reasonably sized (< 500 bytes) to ensure they fit in the transaction receipt.
 - **Multiple Logs**: You can emit multiple logs with the "Prove:" prefix in a single transaction, but this increases proof payload size. One provable log per transaction is simpler to verify. See [Verifying the Message on EVM](#verifying-the-message-on-evm).
 - **Transaction Success**: Only logs from successful transactions can be proven.
 
 :::info Security Note:
-This runtime program ID verification gives Solana logs the same program attribution that EVM events have. A fixed-length hash keeps the check on EVM chains simple and exact.
+The runtime program ID proves which program emitted the messages. It does not prove where each message starts and ends: the fixed length and the check described in [Verifying the Message on EVM](#verifying-the-message-on-evm) do that.
 :::
 
 ## Verifying the Message on EVM
@@ -166,25 +173,21 @@ function setValue(string calldata key, string calldata value, uint64 nonce) exte
 
 In both patterns the caller reads the values off-chain: from its own records, from the Solana transaction, or from the optional plain log.
 
-If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way.
+If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way. This works only if **every** provable message your program can log is exactly 44 characters. Require the joined length to be an exact multiple of 44 and reject the proof otherwise.
 
-## Enhanced Security with Runtime Program ID
-Including the runtime program ID in your logs bridges the security gap between Solana and EVM, providing EVM-level security guarantees for Solana log verification through triple verification:
+## What the Program ID Check Covers
+Including the runtime program ID in your logs binds the messages to the program that emitted them:
 
-- Log-level: Program ID embedded within the log message (unforgeable runtime signature)
-- Request-level: Program ID specified in the proof request (explicit program targeting)
-- Validation-level: Program ID returned by Prover contract must match Program ID in logMessages (cryptographic consistency)
+- Log-level: Program ID embedded within the log message by the Solana runtime
+- Request-level: Program ID specified in the proof request
+- Validation-level: `programID` returned by the prover contract must be the program you trust
 
-### Why This Achieves EVM-Level Security
-
-**EVM Security Model:**
-- Events are cryptographically bound to the contract that emitted them
-- Impossible to fake events from other contracts
-- Direct cryptographic proof of contract/program attribution
-
-**Security Properties Achieved with Runtime Program ID Verification:**
+**What it covers:**
 - `ctx.program_id` is provided by Solana's runtime and cannot be spoofed
 - Even if an attacker deploys identical code, they get a different program address
-- Creates cryptographic proof of which exact program emitted the log
-- Makes program impersonation attacks impossible, including CPI-based attacks
-- A fixed-length hash gives an exact check of the event data on EVM chains
+- Another program, including one that calls yours through CPI, cannot produce messages that validate as yours
+
+**What it does not cover:**
+- How many messages there are, or where each one starts and ends. Use a fixed message length and join the messages before checking, as above.
+- What the message means. Your contract still compares it with the values it was given.
+- Replays, on the same chain or on another EVM chain. Use a nonce and include the destination chain ID in the hash.
