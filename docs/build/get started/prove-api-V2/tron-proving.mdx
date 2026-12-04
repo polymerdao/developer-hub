@@ -48,7 +48,7 @@ The key principles are:
           <h4>🔗 Cross-Chain</h4>
         </div>
         <div className="card__body">
-          Same proof validates on both networks
+          Validate EVM events on TRON, and TRON events on EVM chains
         </div>
       </div>
     </div>
@@ -89,7 +89,7 @@ Understanding address formats is crucial for TRON integration:
 ### Converting Between Formats
 
 ```javascript title="Address Conversion Examples"
-import TronWeb from 'tronweb';
+import { TronWeb } from 'tronweb';
 
 // Base58 to Hex
 const base58Address = "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf";
@@ -188,6 +188,10 @@ const validationResult = [
 // Addresses inside topics and data are left as raw 32-byte words. Only the emitting contract is returned as an address.
 ```
 
+<Admonition type="info">
+**Authorizing a TRON emitter**: In your EVM contract, store the TRON contract as its 20-byte address: convert base58 to hex and drop the `41` prefix. For example, `TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf` becomes `0xECa9bC828A3005B9a3b909f2cc5c2a54794DE05F`.
+</Admonition>
+
   </TabItem>
 </Tabs>
 
@@ -244,8 +248,9 @@ try {
         // Decode the raw result
         const decodedTypes = ['uint32', 'address', 'bytes', 'bytes'];
         const decoded = tronWeb.utils.abi.decodeParams(
-            decodedTypes, 
-            result.constant_result[0]
+            [], // names: none, returns an array
+            decodedTypes,
+            '0x' + result.constant_result[0]
         );
         
         console.log("Decoded result:", decoded);
@@ -283,8 +288,8 @@ try {
     });
     
     console.log("Transaction ID:", tx);
-    
-    // Optional: Wait for confirmation
+
+    // Later, once confirmed. Until then this returns an empty object.
     const receipt = await tronWeb.trx.getTransactionInfo(tx);
     console.log("Transaction receipt:", receipt);
     
@@ -381,69 +386,14 @@ const energyEstimate = await tronWeb.transactionBuilder.estimateEnergy(
 // 1 TRX = 1,000,000 SUN
 const TRX_TO_SUN = 1_000_000;
 
-// Recommended fee limits for different operations
-const feeStructure = {
-    simpleTransfer: 1 * TRX_TO_SUN,      // 1 TRX
-    contractCall: 50 * TRX_TO_SUN,       // 50 TRX
-    proofValidation: 100 * TRX_TO_SUN,   // 100 TRX (recommended)
-    complexOperation: 200 * TRX_TO_SUN   // 200 TRX
-};
-
-// Set appropriate feeLimit based on operation complexity
-const feeLimit = feeStructure.proofValidation;
-
-// Energy consumption examples
-const energyCosts = {
-    transfer: 345,           // TRC20 transfer
-    approve: 600,           // TRC20 approve  
-    validateEvent: 15000,   // Proof validation (estimate)
-    complexLogic: 50000     // Complex contract logic
-};
+// feeLimit is the most TRX (in SUN) a transaction may burn for energy.
+// Energy use depends on the proof size and your contract's logic,
+// so estimate it first (see Resource Types) and leave a margin.
+const feeLimit = 100 * TRX_TO_SUN; // 100 TRX, as in the examples above
 ```
 
   </TabItem>
 </Tabs>
-
-## Type Definitions & Common Patterns
-
-### Parameter Type Mapping
-
-```javascript title="TRON Parameter Types"
-// Common type conversions for TRON
-const parameterExamples = [
-    // Addresses
-    {type: 'address', value: "TAddress123..."},        // TRON base58 address
-    {type: 'address', value: "41eca9bc828a3005b..."},  // TRON hex address
-    
-    // Numbers (always as strings for large numbers)
-    {type: 'uint256', value: "1000000000000000000"},   // 1 ETH in wei
-    {type: 'uint32', value: "11155420"},               // Chain ID
-    {type: 'uint8', value: "18"},                      // Decimals
-    
-    // Bytes data
-    {type: 'bytes', value: "0x1234abcd"},              // Hex data
-    {type: 'bytes32', value: "0x" + "0".repeat(64)},   // 32-byte hash
-    
-    // Strings and booleans
-    {type: 'string', value: "Hello TRON"},             // Text data
-    {type: 'bool', value: true}                        // Boolean
-];
-
-// Address conversion utilities
-function convertAddressFormats(address) {
-    if (address.startsWith('T')) {
-        // Base58 to hex
-        return TronWeb.address.toHex(address);
-    } else if (address.startsWith('41')) {
-        // TRON hex to EVM hex
-        return '0x' + address.substring(2);
-    } else if (address.startsWith('0x')) {
-        // EVM hex to TRON hex
-        return '41' + address.substring(2);
-    }
-    throw new Error('Invalid address format');
-}
-```
 
 ## Error Handling & Best Practices
 
@@ -456,25 +406,16 @@ function convertAddressFormats(address) {
 ```javascript title="Robust Error Handling"
 async function validateProofOnTron(proofHex) {
     try {
-        // 1. Check account resources first
-        const resources = await tronWeb.trx.getAccountResources(
-            tronWeb.defaultAddress.base58
-        );
-        
-        if (resources.EnergyLimit - resources.EnergyUsed < 15000) {
-            console.warn("Low energy. Consider freezing TRX for energy.");
-        }
-
-        // 2. Validate proof format
+        // 1. Add the 0x prefix if missing
         if (!proofHex.startsWith('0x')) {
             proofHex = '0x' + proofHex;
         }
 
-        // 3. Call contract with proper error handling
+        // 2. Call the prover. A read-only call uses no energy.
         const contract = await tronWeb.contract().at(PROVER_CONTRACT_ADDRESS);
         const result = await contract.validateEvent(proofHex).call();
-        
-        // 4. Process result with address format conversion
+
+        // 3. Process result with address format conversion
         return {
             chainId: result.chainId.toString(),
             emittingContract: convertToEvmFormat(result.emittingContract),
@@ -483,13 +424,9 @@ async function validateProofOnTron(proofHex) {
         };
         
     } catch (error) {
-        // Handle specific TRON errors
+        // A revert means the proof is invalid
         if (error.message.includes('REVERT')) {
             console.error("Contract reverted:", error.message);
-        } else if (error.message.includes('OUT_OF_ENERGY')) {
-            console.error("Insufficient energy for transaction");
-        } else if (error.message.includes('BANDWIDTH_NOT_ENOUGH')) {
-            console.error("Insufficient bandwidth");
         } else {
             console.error("Unknown error:", error);
         }
@@ -508,7 +445,7 @@ function convertToEvmFormat(tronAddress) {
 ## Complete Integration Example
 
 ```javascript title="Full TRON Proof Validation Flow"
-import TronWeb from 'tronweb';
+import { TronWeb } from 'tronweb';
 
 class TronProofValidator {
     constructor(nodeUrl, privateKey = null) {
@@ -518,31 +455,34 @@ class TronProofValidator {
         });
     }
 
-    async validateCrossChainProof(proofHex, contractAddress, expectedNumTopics) {
+    async validateCrossChainProof(proofHex, contractAddress, expected) {
+        let result;
         try {
-            // Initialize contract
             const contract = await this.tronWeb.contract().at(contractAddress);
-            
-            // Validate proof
-            const result = await contract.validateEvent(proofHex).call();
-            
-            // Process and return standardized result
-            return this.processValidationResult(result, expectedNumTopics);
-            
+            result = await contract.validateEvent(proofHex).call();
         } catch (error) {
             throw new Error(`TRON validation failed: ${error.message}`);
         }
+        return this.checkResult(result, expected);
     }
 
-    processValidationResult(result, expectedNumTopics) {
-        return {
-            chainId: parseInt(result.chainId.toString()),
-            emittingContract: this.convertToEvmAddress(result.emittingContract),
-            topics: this.parseTopics(result.topics, expectedNumTopics),
-            unindexedData: result.unindexedData,
-            // Keep original TRON format for reference
-            originalTronContract: result.emittingContract
-        };
+    // Same checks as in Prover Integration
+    checkResult(result, expected) {
+        const chainId = Number(result.chainId.toString());
+        const emittingContract = this.convertToEvmAddress(result.emittingContract);
+        const topics = this.parseTopics(result.topics, expected.numTopics);
+
+        if (chainId !== expected.chainId) {
+            throw new Error('Unexpected source chain');
+        }
+        if (emittingContract.toLowerCase() !== expected.emitter.toLowerCase()) {
+            throw new Error('Unexpected emitting contract');
+        }
+        if (topics[0].toLowerCase() !== expected.eventSignature.toLowerCase()) {
+            throw new Error('Unexpected event signature');
+        }
+
+        return { chainId, emittingContract, topics, unindexedData: result.unindexedData };
     }
 
     convertToEvmAddress(tronAddress) {
@@ -554,8 +494,10 @@ class TronProofValidator {
 
     parseTopics(topicsHex, expectedNumTopics) {
         // Split concatenated topics into array
-        if (!topicsHex.startsWith('0x')) return [];
-        
+        if (!topicsHex.startsWith('0x')) {
+            throw new Error('Topics must be a 0x hex string');
+        }
+
         const cleanHex = topicsHex.substring(2);
 
         // The topics length should match the event you expect
@@ -576,15 +518,19 @@ class TronProofValidator {
 // Usage example
 const PROVER_CONTRACT_ADDRESS = "TA6cXrjV3ybnao3gkzdkv6yjSVHX9zmRSw"; // Nile. See Network Information for mainnet.
 const validator = new TronProofValidator("https://nile.trongrid.io");
-const result = await validator.validateCrossChainProof(
-    proofHex, 
-    PROVER_CONTRACT_ADDRESS,
-    3 // e.g. Transfer(address indexed, address indexed, uint256): signature + 2 indexed
-);
+const result = await validator.validateCrossChainProof(proofHex, PROVER_CONTRACT_ADDRESS, {
+    chainId: 11155420,                    // Source chain you expect
+    emitter: "0xYourSourceContract",      // Your source contract, 20-byte hex
+    eventSignature: TronWeb.sha3("ValueSet(address,string,bytes,uint256,bytes32,uint256)"),
+    numTopics: 3                          // Signature + 2 indexed parameters
+});
 
-// This example validates off-chain. For on-chain use, see Prover Integration.
 console.log("Validation successful:", result);
 ```
+
+<Admonition type="warning">
+This example checks the proof off-chain, so it trusts the RPC node's answer. To act on a proof, validate it in your contract with all the checks in [Prover Integration](./decodingProverReturn.mdx).
+</Admonition>
 
 <Admonition type="tip">
 **Best Practice**: Always convert addresses to a consistent format in your application logic to avoid comparison issues between TRON and EVM chains. Inside a contract, compare `address` values directly: the `41` and `0x` prefixes only exist in off-chain formats.
