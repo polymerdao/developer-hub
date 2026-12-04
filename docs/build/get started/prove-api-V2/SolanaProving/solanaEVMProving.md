@@ -78,7 +78,7 @@ let hash = hashv(&[&hashv(&[memo.as_bytes()]).0, &nonce.to_be_bytes()]);
 ## Important Notes for Log Emission
 
 - **Program Identity**: The logs must be emitted directly from the program you want to validate, not from a CPI call to another program.
-- **Runtime Program ID**: Always use `ctx.program_id` in your logs - this provides unforgeable program attribution and cannot be spoofed by attackers.
+- **Runtime Program ID**: Always use `ctx.program_id` in your logs - the program ID is set by the Solana runtime, so another program cannot log it as its own.
 - **Hash, Not Values**: The provable log carries only the hash. The EVM contract receives the values as normal arguments and checks them against it. This keeps the proof small and the check cheap, whatever the size of the values.
 - **Caller Input**: Do not put text from a caller in a provable log. Hash it, as above.
 - **Log Size**: Keep logs reasonably sized (< 500 bytes) to ensure they fit in the transaction receipt.
@@ -98,6 +98,10 @@ On the EVM side:
 1. **Join the messages.** Concatenate all returned `logMessages` in order. Do not rely on `logMessages.length` or on where each returned message ends.
 2. **Check the exact length.** One message is 44 characters. Reject anything shorter or longer than what you expect.
 3. **Compare with the hash of the values you were given.** Encode your own hash as base64 and compare the text. Nothing from the proof needs to be parsed.
+
+:::warning
+**Critical Security Check**: This ensures the contract checks exactly the text the proof covers. If skipped, and `logMessages` is read entry by entry, one proven message can be split into several and parsed as messages your program never logged.
+:::
 
 ```solidity
 import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
@@ -166,25 +170,18 @@ function setValue(string calldata key, string calldata value, uint64 nonce) exte
 
 In both patterns the caller reads the values off-chain: from its own records, from the Solana transaction, or from the optional plain log.
 
-If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way.
+If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way. This only works if every provable message your program logs is 44 characters, so require the joined length to be an exact multiple of 44.
 
-## Enhanced Security with Runtime Program ID
-Including the runtime program ID in your logs bridges the security gap between Solana and EVM, providing EVM-level security guarantees for Solana log verification through triple verification:
+## Program Attribution
+Including the runtime program ID binds each log to the program that emitted it, similar to how EVM events are bound to their emitting contract. It is checked at three levels:
 
-- Log-level: Program ID embedded within the log message (unforgeable runtime signature)
+- Log-level: Program ID embedded within the log message (set by the Solana runtime)
 - Request-level: Program ID specified in the proof request (explicit program targeting)
-- Validation-level: Program ID returned by Prover contract must match Program ID in logMessages (cryptographic consistency)
+- Validation-level: The program ID returned by the prover contract must be the program you trust
 
-### Why This Achieves EVM-Level Security
-
-**EVM Security Model:**
-- Events are cryptographically bound to the contract that emitted them
-- Impossible to fake events from other contracts
-- Direct cryptographic proof of contract/program attribution
-
-**Security Properties Achieved with Runtime Program ID Verification:**
+**What this provides:**
 - `ctx.program_id` is provided by Solana's runtime and cannot be spoofed
 - Even if an attacker deploys identical code, they get a different program address
 - Creates cryptographic proof of which exact program emitted the log
-- Makes program impersonation attacks impossible, including CPI-based attacks
+- Prevents another program, including through CPI, from emitting logs that validate as yours
 - A fixed-length hash gives an exact check of the event data on EVM chains
