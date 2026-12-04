@@ -172,23 +172,16 @@ In both patterns the caller reads the values off-chain: from its own records, fr
 
 If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way. This only works if every provable message your program logs is 44 characters, so require the joined length to be an exact multiple of 44.
 
-## Enhanced Security with Runtime Program ID
-Including the runtime program ID in your logs bridges the security gap between Solana and EVM, providing EVM-level security guarantees for Solana log verification through triple verification:
+## Program Attribution
+Including the runtime program ID binds each log to the program that emitted it, similar to how EVM events are bound to their emitting contract. It is checked at three levels:
 
 - Log-level: Program ID embedded within the log message (unforgeable runtime signature)
 - Request-level: Program ID specified in the proof request (explicit program targeting)
 - Validation-level: Program ID returned by Prover contract must match Program ID in logMessages (cryptographic consistency)
 
-### Why This Achieves EVM-Level Security
-
-**EVM Security Model:**
-- Events are cryptographically bound to the contract that emitted them
-- Impossible to fake events from other contracts
-- Direct cryptographic proof of contract/program attribution
-
-**Security Properties Achieved with Runtime Program ID Verification:**
+**What this provides:**
 - `ctx.program_id` is provided by Solana's runtime and cannot be spoofed
 - Even if an attacker deploys identical code, they get a different program address
 - Creates cryptographic proof of which exact program emitted the log
-- Makes program impersonation attacks impossible, including CPI-based attacks
+- Prevents another program, including through CPI, from emitting logs that validate as yours
 - A fixed-length hash gives an exact check of the event data on EVM chains
