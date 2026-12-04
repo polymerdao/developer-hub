@@ -33,10 +33,8 @@ function validateSolLogs(bytes calldata proof)
     - The `Prove: program: <id>,` part is removed. What is left is the text your program logged after it.
     - A proof covers the messages joined together, not how they are split. Join them before you use them. See [Verifying the Message on EVM](https://docs.polymerlabs.org/docs/build/get%20started/prove-api-V2/SolanaProving/solanaEVMProving#verifying-the-message-on-evm).
 
-:::warning Critical Security Check
-The number of entries in `logMessages` and where each entry starts and ends are **not** covered by the proof. Whoever submits the proof can split the same text differently, for example cut one real message into several, and `validateSolLogs` still returns success.
-
-Do not read `logMessages` entry by entry, and do not skip entries you do not recognise and use the rest. Join all entries, require the exact expected length, and compare the joined text with the hash of values your contract already has. If your contract does anything else with `logMessages`, review it now.
+:::warning
+**Critical Security Check**: The number of entries in `logMessages` and where each one starts and ends are not covered by the proof. If your contract reads the entries one by one instead of joining them and checking the exact length, one proven message can be split into several and parsed as messages your program never logged.
 :::
 
 ## Log Format and Checking

@@ -3,23 +3,6 @@ sidebar_position: 14
 sidebar_label: 'Release Notes'
 ---
 
-## ⚠️ Security Advisory: Solana Log Proofs on EVM (December 2026)
-
-**Who is affected:** contracts that verify Solana logs on an EVM chain with `validateSolLogs` and read the returned `logMessages` entry by entry.
-
-**The issue:** a Solana proof covers the text of the `Prove:` messages joined together, but not how many messages there are or where each one starts and ends. Whoever submits a proof can split the same text differently, for example cut one real message into several, and `validateSolLogs` still returns success. A contract that treats each entry as one trusted message, or skips entries it does not recognise and uses the rest, can be made to accept messages your program never logged.
-
-**What to do:**
-1. Make every provable message your program logs a fixed length. Logging a hash of the values is recommended.
-2. On EVM, join all `logMessages`, require the exact expected length, and compare the joined text with the hash of values your contract already has.
-3. Include a nonce and the destination chain ID in the hashed values.
-
-The updated guides show the pattern with code: [Proving Solana Logs on EVM](<./get started/prove-api-V2/SolanaProving/solanaEVMProving.md>) and [Solana Prover Validation](<./get started/prove-api-V2/SolanaProving/solanaProofValidation.md>). If your deployed contract follows the earlier sample code, review it now and [contact us](./contact.md).
-
-EVM event proofs have the same property for the number of topics. See [Prover Integration](<./get started/prove-api-V2/decodingProverReturn.mdx>).
-
----
-
 # Polymer API v2.0
 
 We're introducing **Prove API v2** with a new proof generation system and standardized proof type naming.
