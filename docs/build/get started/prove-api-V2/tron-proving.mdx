@@ -14,8 +14,8 @@ import Admonition from '@theme/Admonition';
 
 TRON runs the same `CrossL2ProverV2` contract as EVM chains, so proofs can be validated in both directions: EVM events on TRON, and TRON events on EVM chains. The returned values are the same; only the address format you see off-chain differs.
 
-<Admonition type="danger" title="Critical Security Check">
-`validateEvent` on TRON returns the same values as on EVM chains, and your contract must check them the same way: source chain, emitting contract, topics length, event signature and replay protection. Follow every Critical Security Check in [Prover Integration](./decodingProverReturn.mdx). Failure to complete every Critical Security Check can expose you to malicious third-party activity which may result in a total loss of your assets.
+<Admonition type="info">
+`validateEvent` on TRON returns the same values as on EVM chains, so validate them the same way. See [Prover Integration](./decodingProverReturn.mdx) for the checks to include.
 </Admonition>
 
 The key principles are:
@@ -48,7 +48,7 @@ The key principles are:
           <h4>🔗 Cross-Chain</h4>
         </div>
         <div className="card__body">
-          Same proof validates on both networks, so add replay protection
+          Same proof validates on both networks
         </div>
       </div>
     </div>
@@ -186,7 +186,6 @@ const validationResult = [
 // 1. Concatenated into a single hex string, 32 bytes per topic
 // 2. Prefixed with "0x"
 // Addresses inside topics and data are left as raw 32-byte words. Only the emitting contract is returned as an address.
-// Check the topics length before splitting them, as in Prover Integration.
 ```
 
   </TabItem>
@@ -559,7 +558,7 @@ class TronProofValidator {
         
         const cleanHex = topicsHex.substring(2);
 
-        // Critical Security Check: the topics length must match the event you expect
+        // The topics length should match the event you expect
         if (cleanHex.length !== expectedNumTopics * 64) {
             throw new Error('Topics length does not match expected length');
         }
@@ -583,9 +582,7 @@ const result = await validator.validateCrossChainProof(
     3 // e.g. Transfer(address indexed, address indexed, uint256): signature + 2 indexed
 );
 
-// This checks the proof off-chain. A contract that acts on the event must still
-// check the source chain, emitting contract, event signature and replay protection
-// on-chain, as in Prover Integration.
+// This example validates off-chain. For on-chain use, see Prover Integration.
 console.log("Validation successful:", result);
 ```
 
