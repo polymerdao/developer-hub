@@ -29,125 +29,119 @@ function validateSolLogs(bytes calldata proof)
 - `programID`: Your Solana program ID (converted to **bytes32/hex format**)
     - **Program ID Format**: Your Solana program ID will be returned as a hex value (bytes32), not in Base58 format.
     - This is added for consistency in prover contract interfaces for EVM and Solana.
-- `logMessages`: Array of proven log messages that had the "Prove:" prefix
-    - **Multiple Logs**: You can emit multiple logs with the "Prove:" prefix in a single transaction.
+- `logMessages`: The proven log messages that had the "Prove:" prefix
+    - The `Prove: program: <id>,` part is removed. What is left is the text your program logged after it.
+    - A proof covers the messages joined together, not how they are split. Join them before you use them. See [Verifying the Message on EVM](https://docs.polymerlabs.org/docs/build/get%20started/prove-api-V2/SolanaProving/solanaEVMProving#verifying-the-message-on-evm).
 
-## Log Format and Parsing
+## Log Format and Checking
 
 **Solana Log Format:**
 
 ```rust
-msg!("Prove: program: {}, Key: {}, Value: {}, Nonce: {}",
-     ctx.program_id, key, value, nonce);
-// Output: "Prove: program: J8T7..., Key: solana, Value: hello, Nonce: 3"
+// hash = keccak256(keccak256(key) ‖ keccak256(value) ‖ nonce as 8 bytes)
+msg!("Prove: program: {}, {}", ctx.program_id, STANDARD.encode(hash.0));
+// Output for key "solana", value "hello", nonce 3:
+// "Prove: program: J8T7..., uUr2iaBM2PvOrtKuwvUe8y6eT10qpEV2INHxJg2VUGI="
 ```
 
-**After Polymer Processing (Prove: prefix removed):**
+**After Polymer Processing (prefix and program ID removed):**
 
 ```
-"program: J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa, Key: solana, Value: hello, Nonce: 3"
+"uUr2iaBM2PvOrtKuwvUe8y6eT10qpEV2INHxJg2VUGI="
 ```
 
-**EVM Parsing Logic:**
+**EVM Check:**
 
 ```solidity
-string[] memory parts = splitString(log, ",");
-// parts[0] = "program: J8T7..."  (extract program ID from this)
-// parts[1] = " Key: solana"
-// parts[2] = " Value: hello"
-// parts[3] = " Nonce: 3"
-
-// Extract program ID:
-string memory programPart = parts[0]; // "program: J8T7..."
-string memory programId = extractAfterColon(programPart); // "J8T7..."
+// The contract is given key, value and nonce by the caller, and checks them against the proven hash.
+bytes32 expected = keccak256(abi.encodePacked(keccak256(bytes(key)), keccak256(bytes(value)), nonce));
+require(
+    keccak256(joined) == keccak256(bytes(Base64.encode(abi.encodePacked(expected)))),
+    "Values do not match the proof"
+);
 ```
 
 ## Example Transaction Flow
 
 1. **Emit a log on Solana**
-    - Your transaction signature: `5r4AtXVBkcDmxtBay7RCpNnGCMv4RzX4Z5yqP2axMTzYY85Q3Tt3PKGtdk3m4Sqsfy7rCAb2Qp1F9rGs3xAdbo8C`
     - Your program ID: `J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa`
-    - Your emitted log: `Prove: program: J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa, Key: solana, Value: hello, Nonce: 3`
+    - Your values: key `solana`, value `hello`, nonce `3`
+    - Your emitted log: `Prove: program: J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa, uUr2iaBM2PvOrtKuwvUe8y6eT10qpEV2INHxJg2VUGI=`
 2. **Request a proof from Polymer API**
-    - Job ID received: `167462`
-    - Proof data (base64 encoded) is returned
+    - A job ID is returned
+    - Proof data (base64 encoded) is returned when the job is complete
 3. **Verify proof on EVM chain**
-    - Prover contract for all EVM Chains: `0xabC91c12Bda41BCd21fFAbB95A9e22eE18C4B513`
+    - Prover contract: see [contract info](https://docs.polymerlabs.org/docs/build/start/) for the address on your chain
     - **Verification Results:**
         - Source Chain ID: `2`
         - Program ID (hex): `0xfe7f434fab7a0492fd8f969a0a7a20a136bcbc3d3730791e6340af32ecbb1cd3`
-        - Verified Log Message: `program: J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa, Key: solana, Value: hello, Nonce: 3`
+        - Verified Log Message: `uUr2iaBM2PvOrtKuwvUe8y6eT10qpEV2INHxJg2VUGI=`
+4. **Give the values to your contract**
+    - Call it with the proof and key `solana`, value `hello`, nonce `3`. It accepts them because their hash matches the verified message.
 
 ## Example Verification Implementation
 
-To properly verify Solana logs with runtime program ID security, implement dual verification:
+The contract checks the chain, the program ID, the exact message length and the hash of the values, then applies replay protection:
 
 ```solidity
-contract SolanaBridgeVerifier {
+import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
+
+interface IPolymerValidator {
+    function validateSolLogs(bytes calldata proof)
+        external
+        view
+        returns (uint32 chainId, bytes32 programID, string[] memory logMessages);
+}
+
+contract SolanaKeyValueVerifier {
     IPolymerValidator public immutable polymerValidator;
 
-    // Store trusted programs in both formats
-    mapping(bytes32 => bool) public trustedPolymerIds;        // Polymer's bytes32 format
-    mapping(bytes32 => bool) public trustedProgramHashes;     // Hash of Base58 strings
-    mapping(bytes32 => bytes32) public polymerToHashMapping;  // Link the two formats
+    // Your Solana program ID in Polymer's bytes32 format
+    bytes32 public immutable trustedProgramId;
 
-    constructor(address _polymerValidator) {
+    mapping(uint64 => bool) public usedNonces;
+
+    event ValueSet(string key, string value, uint64 nonce);
+
+    constructor(address _polymerValidator, bytes32 _trustedProgramId) {
         polymerValidator = IPolymerValidator(_polymerValidator);
-
-        // Add trusted program in both formats
-        bytes32 polymerFormat = 0xfe7f434fab7a0492fd8f969a0a7a20a136bcbc3d3730791e6340af32ecbb1cd3;
-        bytes32 programHash = keccak256(abi.encodePacked("J8T7Dg51zWifVfd4H4G61AaVtmW7GqegHx3h7a59hKSa"));
-
-        trustedPolymerIds[polymerFormat] = true;
-        trustedProgramHashes[programHash] = true;
-        polymerToHashMapping[polymerFormat] = programHash;
+        trustedProgramId = _trustedProgramId;
     }
 
-    function verifyUserAction(bytes calldata proof) external {
+    function setValue(bytes calldata proof, string calldata key, string calldata value, uint64 nonce) external {
         // Get validation results from Polymer
         (uint32 chainId, bytes32 returnedProgramID, string[] memory logMessages) =
             polymerValidator.validateSolLogs(proof);
 
-        // Verify chain ID is Solana
+        // Step 1: Verify chain ID is Solana
         require(chainId == 2, "Must be from Solana");
 
-        // Step 1: Verify returned program ID is trusted
-        require(trustedPolymerIds[returnedProgramID], "Untrusted program ID");
+        // Step 2: Verify returned program ID is trusted
+        require(returnedProgramID == trustedProgramId, "Untrusted program ID");
 
-        // Step 2: Get expected hash for log verification
-        bytes32 expectedProgramHash = polymerToHashMapping[returnedProgramID];
-        require(expectedProgramHash != bytes32(0), "Missing program mapping");
-
-        // Step 3: Verify each log contains matching program ID
+        // Step 3: Join the messages. The joined text is what the proof covers.
+        bytes memory joined;
         for (uint256 i = 0; i < logMessages.length; i++) {
-            if (_startsWith(logMessages[i], "program: ")) {
-                _verifyLogProgramId(logMessages[i], expectedProgramHash);
-            }
+            joined = bytes.concat(joined, bytes(logMessages[i]));
         }
-    }
 
-    function _verifyLogProgramId(string memory log, bytes32 expectedHash) internal view {
-        // Input: "program: J8T7..., Key: solana, Value: hello, Nonce: 3"
-        // (Note: "Prove: " prefix already removed by Polymer)
+        // Step 4: Exactly one message: the base64 text of a 32-byte hash
+        require(joined.length == 44, "Unexpected message length");
 
-        // Split by comma - clean parsing
-        string[] memory parts = _splitString(log, ",");
-        require(parts.length >= 2, "Insufficient log parts");
+        // Step 5: Compare with the hash of the values we were given
+        bytes32 expected = keccak256(abi.encodePacked(keccak256(bytes(key)), keccak256(bytes(value)), nonce));
+        require(
+            keccak256(joined) == keccak256(bytes(Base64.encode(abi.encodePacked(expected)))),
+            "Values do not match the proof"
+        );
 
-        // Extract program ID from first part: "program: J8T7..."
-        string memory programPart = parts[0];
-        string memory logProgramId = _extractAfterColon(programPart); // Gets "J8T7..."
+        // Step 6: Replay protection
+        require(!usedNonces[nonce], "Nonce already used");
+        usedNonces[nonce] = true;
 
-        // Hash the extracted program ID and compare
-        bytes32 logProgramHash = keccak256(abi.encodePacked(logProgramId));
-        require(logProgramHash == expectedHash, "Log program ID mismatch");
-    }
-
-    function _extractAfterColon(string memory str) internal pure returns (string memory) {
-        // Extract everything after ": " in "program: J8T7..."
-        string[] memory parts = _splitString(str, ": ");
-        require(parts.length >= 2, "No colon found");
-        return _trim(parts[1]);
+        emit ValueSet(key, value, nonce);
     }
 }
 ```
+
+If the proof and the values arrive in separate calls, see [Proving First, Values Later](https://docs.polymerlabs.org/docs/build/get%20started/prove-api-V2/SolanaProving/solanaEVMProving#proving-first-values-later).
