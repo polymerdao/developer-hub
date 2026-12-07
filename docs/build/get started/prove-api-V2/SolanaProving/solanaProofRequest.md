@@ -12,8 +12,8 @@ After your transaction has been confirmed on Solana, you'll need to request a pr
 The Prove API follows a JSON-RPC format:
 
 ```
-POST https://api.polymer.zone/v1/          (mainnet)
-POST https://api.devnet.polymer.zone/v1/   (testnet)
+POST https://api.polymer.zone/v1/           (mainnet)
+POST https://api.testnet.polymer.zone/v1/   (testnet)
 ```
 
 ### API Authentication
