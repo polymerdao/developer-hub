@@ -101,7 +101,7 @@ const response = await fetch('https://api.polymer.zone/v2/', {
   },
   body: JSON.stringify({
     jsonrpc: "2.0",
-    method: "prove_request",
+    method: "proof_request",
     params: [{ srcChainId: 10, srcBlockNumber: 123456, globalLogIndex: 0 }]
   })
 });
@@ -123,8 +123,8 @@ We've introduced proper API versioning with improved method naming and enhanced 
 
 | **Legacy (v0)** | **New (v1)** | **Purpose** |
 | --- | --- | --- |
-| `polymer_requestProof` | `prove_request` | Request proof generation |
-| `polymer_queryProof` | `prove_query` | Query proof status |
+| `polymer_requestProof` | `proof_request` | Request proof generation |
+| `polymer_queryProof` | `proof_query` | Query proof status |
 | *New* | `execute_request` | Automated execution |
 | *New* | `execute_query` | Query execution status |
 
@@ -207,7 +207,7 @@ const response = await fetch('https://api.polymer.zone/v1/', {
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     jsonrpc: "2.0",
-    method: "prove_request",
+    method: "proof_request",
     params: [{ srcChainId: 10, srcBlockNumber: 123456, globalLogIndex: 0 }]
   })
 });

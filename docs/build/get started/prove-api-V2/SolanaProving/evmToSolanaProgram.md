@@ -7,55 +7,48 @@ sidebar_label: 'Proving EVM Events: Solana Program'
 
 ## Overview
 
-This guide focuses specifically on integrating with Polymer Prover through Cross-Program Invocation (CPI) in your Solana program. The Polymer Prover handles the cryptographic verification of proofs, while your program can focus on business logic based on the validated results.
+Your Solana program validates an EVM event by calling the Polymer Prover program through Cross-Program Invocation (CPI). This guide matches Polymer Prover `v1.0.4`, deployed on Solana mainnet at `CdvSq48QUukYuMczgZAVNZrwcHNshBdtqrjW26sQiGPs`.
 
-1. **Proof Lifecycle**:
-    - Proof data is loaded into the cache account
-    - Validation reads from this cache account
-    - The cache is cleared after validation
-    - To validate the same proof again, you need to reload it
-2. **Automatic Account Creation**:
-    - The Polymer Prover automatically creates the cache account during `load_proof`
-    - You don't need to create this account explicitly
-    - The internal account should already exist on mainnet/devnet
-3. **Return Data**:
-    - When called via CPI, Polymer Prover returns the validation result via `set_return_data`
-    - Your program can access this data to make decisions based on the validation result
-4. **Transaction Size Limits**:
-    - For large proofs, split them into chunks and call `load_proof` multiple times
-    - The cache persists between transactions until validation is called
+A proof is too large for one Solana transaction, so it is loaded in chunks and then validated. Polymer Prover keeps two accounts per user (the `authority`), both PDAs owned by Polymer Prover:
 
-## Implementing Polymer Prover Integration
+| Account | Seeds | Holds |
+| --- | --- | --- |
+| Cache | `[b"cache", authority]` | The proof while it is being loaded, up to 3,000 bytes |
+| Result | `[b"result", authority]` | The result of the last validation |
 
-### 1. Import Required Modules
+The flow is:
+
+1. **Create accounts** (once per user): `create_accounts` creates both accounts. The authority pays the rent.
+2. **Load the proof**: `load_proof` adds a chunk to the cache. Call it once per chunk.
+3. **Validate**: `validate_event` checks the proof, writes the result to the result account and clears the cache.
+4. **Close accounts** (optional): `close_accounts` closes both accounts and returns the rent to the authority.
+
+Steps 1 and 4 are called on Polymer Prover directly. Steps 2 and 3 can go through your program. See [Client Integration](./evmToSolanaClient.md) for the client side.
+
+:::warning Critical Security Check
+`validate_event` does not fail when the proof is invalid. It sets `is_valid` to `false` in the result account and returns success. Always check `is_valid`, and read the result in the same instruction, right after the CPI. The result account keeps the last result until the next validation.
+:::
+
+## Implementing the CPI
+
+### 1. Add the Dependency
+
+```toml
+[dependencies]
+anchor-lang = "0.31.1"
+polymer-prover = { git = "https://github.com/polymerdao/solana-prover-contracts", tag = "v1.0.4", features = ["cpi"] }
+```
+
+### 2. Define the Accounts
 
 ```rust
 use anchor_lang::prelude::*;
 use polymer_prover::cpi::accounts::{LoadProof as PolymerLoadProof, ValidateEvent as PolymerValidateEvent};
-use polymer_prover::instructions::validate_event::ValidateEventResult;
-use anchor_lang::solana_program::program::get_return_data;
-```
+use polymer_prover::program::PolymerProver;
 
-### 2. Define Polymer Prover Program ID
-
-```rust
-// Polymer Prover Program ID - hardcoded value for the published program
-pub const POLYMER_PROVER_ID: Pubkey = anchor_lang::solana_program::pubkey!("CdvSq48QUukYuMczgZAVNZrwcHNshBdtqrjW26sQiGPs");
-```
-
-### 3. Implement Account Structures for CPI Calls
-
-For proof loading:
-
-```rust
 #[derive(Accounts)]
-pub struct LoadProof<'info> {
-    /// CHECK: This is the polymer prover program
-    #[account(address = POLYMER_PROVER_ID)]
-    pub polymer_prover: AccountInfo<'info>,
-
-    /// CHECK: This is the cache account for the proof
-    /// IMPORTANT: This will be automatically created by Polymer Prover if it doesn't exist
+pub struct CallLoadProof<'info> {
+    /// CHECK: cache PDA, checked by Polymer Prover
     #[account(mut)]
     pub cache_account: AccountInfo<'info>,
 
@@ -63,126 +56,112 @@ pub struct LoadProof<'info> {
     pub authority: Signer<'info>,
 
     pub system_program: Program<'info, System>,
+
+    pub polymer_prover: Program<'info, PolymerProver>,
 }
-```
 
-For proof validation:
-
-```rust
 #[derive(Accounts)]
-pub struct ValidateProof<'info> {
-    /// CHECK: This is the polymer prover program
-    #[account(address = POLYMER_PROVER_ID)]
-    pub polymer_prover: AccountInfo<'info>,
-
-    /// CHECK: This is the cache account for the proof
-    /// This is the same PDA that was automatically created during load_proof
+pub struct CallValidateEvent<'info> {
+    /// CHECK: cache PDA, checked by Polymer Prover
     #[account(mut)]
     pub cache_account: AccountInfo<'info>,
 
     #[account(mut)]
+    pub result_account: Account<'info, polymer_prover::ValidationResultAccount>,
+
+    #[account(mut)]
     pub authority: Signer<'info>,
 
-    /// CHECK: This is the internal account for the prover
-    #[account(mut)]
+    pub system_program: Program<'info, System>,
+
+    pub polymer_prover: Program<'info, PolymerProver>,
+
+    /// CHECK: internal PDA, checked by Polymer Prover
     pub internal: UncheckedAccount<'info>,
-
-    /// CHECK: This is the instructions sysvar account required by Polymer
-    #[account(address = anchor_lang::solana_program::sysvar::instructions::ID)]
-    pub instructions: UncheckedAccount<'info>,
-
-    pub system_program: Program<'info, System>,
 }
 ```
 
-### 4. Implement Instruction Logic
+`Program<'info, PolymerProver>` makes sure the CPI goes to Polymer Prover, and `Account<'info, polymer_prover::ValidationResultAccount>` makes sure the result account is owned by it.
 
-For loading proofs:
+### 3. Load the Proof
 
 ```rust
-pub fn load_proof(ctx: Context<LoadProof>, proof: Vec<u8>) -> Result<()> {
-    msg!("Loading proof into polymer prover");
-
-    // Call the polymer-prover program to load the proof
+pub fn call_load_proof(ctx: Context<CallLoadProof>, proof_chunk: Vec<u8>) -> Result<()> {
     polymer_prover::cpi::load_proof(
         CpiContext::new(
             ctx.accounts.polymer_prover.to_account_info(),
             PolymerLoadProof {
                 cache_account: ctx.accounts.cache_account.to_account_info(),
                 authority: ctx.accounts.authority.to_account_info(),
-                system_program: ctx.accounts.system_program.to_account_info(),
             },
         ),
-        proof,
+        proof_chunk,
     )
 }
 ```
 
-For validating proofs:
+### 4. Validate the Event
 
 ```rust
-pub fn validate_proof(ctx: Context<ValidateProof>) -> Result<()> {
-    msg!("Validating proof with polymer prover");
+// Set these for your own event
+const EXPECTED_CHAIN_ID: u32 = 11155420;    // Source chain
+const EXPECTED_EMITTER: [u8; 20] = [0; 20]; // Your source contract
+const EVENT_SIGNATURE: [u8; 32] = [0; 32];  // keccak256 of your event signature, topics[0]
+const EXPECTED_NUM_TOPICS: usize = 3;       // Signature + indexed parameters
 
-    // Call the polymer-prover program to validate the event
-    polymer_prover::cpi::validate_event(
-        CpiContext::new(
-            ctx.accounts.polymer_prover.to_account_info(),
-            PolymerValidateEvent {
-                cache_account: ctx.accounts.cache_account.to_account_info(),
-                authority: ctx.accounts.authority.to_account_info(),
-                internal: ctx.accounts.internal.to_account_info(),
-                instructions: ctx.accounts.instructions.to_account_info(),
-            },
-        ),
-    )?;
+pub fn call_validate_event(ctx: Context<CallValidateEvent>) -> Result<()> {
+    polymer_prover::cpi::validate_event(CpiContext::new(
+        ctx.accounts.polymer_prover.to_account_info(),
+        PolymerValidateEvent {
+            authority: ctx.accounts.authority.to_account_info(),
+            cache_account: ctx.accounts.cache_account.to_account_info(),
+            result_account: ctx.accounts.result_account.to_account_info(),
+            internal: ctx.accounts.internal.to_account_info(),
+        },
+    ))?;
 
-    // Get the return data from the CPI call
-    let (pid, data) = get_return_data().ok_or(ErrorCode::MissingReturn)?;
-    require_keys_eq!(pid, POLYMER_PROVER_ID, ErrorCode::WrongProgram);
+    // Read the result this call just wrote
+    ctx.accounts.result_account.reload()?;
+    let result = &ctx.accounts.result_account;
 
-    // Parse the return data as a ValidateEventResult
-    let result = ValidateEventResult::try_from_slice(&data)?;
+    // 1. The proof must be valid
+    require!(result.is_valid, ErrorCode::InvalidProof);
 
-    // Process the result based on its type
-    match result {
-        ValidateEventResult::Valid(chain_id, event) => {
-            msg!(
-                "Proof validated: chain_id: {}, emitting_contract: {}, topics: {:?}, unindexed_data: {:?}",
-                chain_id,
-                event.emitting_contract.to_hex(),
-                event.topics,
-                event.unindexed_data
-            );
+    // 2. Source chain
+    require!(result.chain_id == EXPECTED_CHAIN_ID, ErrorCode::WrongChain);
 
-            // Validate topics length against expected event signature
-            require!(
-                event.topics.len() == EXPECTED_TOPIC_COUNT,
-                ErrorCode::InvalidTopicCount
-            );
+    // 3. Emitting contract
+    require!(result.emitting_contract == EXPECTED_EMITTER, ErrorCode::WrongEmitter);
 
-            // Add your business logic here based on the validated event
-            // For example, if this is a token bridge:
-            // if chain_id == ETHEREUM_CHAIN_ID &&
-            //    event.emitting_contract == BRIDGE_CONTRACT &&
-            //    is_transfer_event(event.topics) {
-            //     mint_tokens(event.unindexed_data);
-            // }
-            // OR Simply respond with success message to trigger
-            // subsequent actions within another function
-        }
-        _ => {
-            msg!("Prover returned error: {}", result);
-            // Handle error cases
-        }
-    }
+    // 4. Exact topics length, in bytes: 32 per topic
+    require!(result.topics.len() == EXPECTED_NUM_TOPICS * 32, ErrorCode::WrongTopicsLength);
 
+    // 5. Event signature
+    require!(result.topics[..32] == EVENT_SIGNATURE, ErrorCode::WrongEventSignature);
+
+    // Read your values from result.topics and result.unindexed_data,
+    // add replay protection, then run your logic.
     Ok(())
 }
 ```
 
+The result account holds:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `is_valid` | `bool` | Whether the proof is valid |
+| `error_message` | `String` | Why the proof is not valid |
+| `chain_id` | `u32` | Source chain ID |
+| `emitting_contract` | `[u8; 20]` | Contract that emitted the event |
+| `topics` | `Vec<u8>` | Event topics joined together, 32 bytes each, signature first |
+| `unindexed_data` | `Vec<u8>` | ABI-encoded non-indexed parameters |
+
 :::warning Critical Security Check
-The `topics` length must be checked against the expected length for the event being decoded. This validates that the topics length matches what is expected for the event signature. If this validation is skipped, arbitrary length topic arrays can be passed in and impact parsing of unindexed data.
+Run every check above, as in [Prover Integration](../decodingProverReturn.mdx). Always require the exact topics length for your event, never a minimum: `topics` is a byte array, so compare its length with the number of topics times 32. The emitting contract must also follow the rules on [what it may emit](../decodingProverReturn.mdx#3-source-emitting-contract-validation).
+:::
+
+:::warning Critical Security Check
+Add replay protection using data from your event, for example a nonce, stored in an account your program owns. The same proof can be validated any number of times.
 :::
 
 ### 5. Define Error Codes
@@ -190,76 +169,21 @@ The `topics` length must be checked against the expected length for the event be
 ```rust
 #[error_code]
 pub enum ErrorCode {
-    #[msg("Missing return data")]
-    MissingReturn,
-    #[msg("Wrong program returned data")]
-    WrongProgram,
-    #[msg("Invalid topic count for expected event signature")]
-    InvalidTopicCount,
+    #[msg("Proof is not valid")]
+    InvalidProof,
+    #[msg("Unexpected source chain")]
+    WrongChain,
+    #[msg("Unexpected emitting contract")]
+    WrongEmitter,
+    #[msg("Unexpected topics length")]
+    WrongTopicsLength,
+    #[msg("Unexpected event signature")]
+    WrongEventSignature,
 }
 ```
 
-## Automatic Cache Account Creation and Why
+## Limits
 
-In blockchain environments like Solana, there are fundamental constraints that make handling state proofs challenging:
-
-1. **Transaction Size Limits**: Solana transactions have a maximum size limit of approximately 1232 bytes.
-2. **Compute Budget Constraints**: Validation of cryptographic proofs is computationally intensive and exceeds what can be done in a single instruction's default compute budget.
-
-To address these limitations, Polymer Prover implements a two-step process:
-
-1. **Load**: Split and load the proof into a persistent storage account
-2. **Validate**: Process the loaded proof with sufficient compute resources
-
-### Purpose of the Cache Account
-
-The cache account serves as temporary storage for the proof data between loading and validation steps. It:
-
-- Stores the serialized proof data across multiple transactions
-- Allows proofs larger than the transaction size limit to be handled
-- Persists until validation is complete
-- Gets automatically cleared after validation to free up space
-
-### Automatic Creation by Polymer Prover
-
-One of the elegant aspects of the Polymer Prover design is that **you don't need to manually create the cache account**. The Polymer Prover automatically:
-
-1. Derives a deterministic PDA (Program Derived Address) from the authority's public key:
-
-```rust
-#[account(
-    init_if_needed,
-    seeds = [authority.key().as_ref()],
-    bump,
-    payer = authority,
-    space = DISCRIMINATOR_SIZE + ProofCacheAccount::INIT_SPACE,
-)]
-pub cache_account: Account<'info, ProofCacheAccount>
-```
-
-2. Creates the account on first use with the `init_if_needed` constraint
-3. Sizes it appropriately to handle typical proof sizes
-4. Makes the authority (usually the user) pay for the account's rent
-
-### How it looks in Practice
-
-When implementing a client or program that uses the Polymer Prover:
-
-```tsx
-// 1. Simply derive the cache PDA - no need to create it
-const [cachePDA] = PublicKey.findProgramAddressSync(
-  [wallet.publicKey.toBuffer()],
-  POLYMER_PROVER_ID
-);
-
-// 2. Call load_proof with your proof chunks
-// The cache account will be automatically created if it doesn't exist
-await program.methods.loadProof(proofChunk)
-  .accounts({
-    polymerProver: POLYMER_PROVER_ID,
-    cacheAccount: cachePDA,  // This account will be auto-created if needed
-    authority: wallet.publicKey,
-    systemProgram: SystemProgram.programId
-  })
-  .rpc();
-```
+- **Transaction size**: A Solana transaction is at most 1,232 bytes, so load the proof in chunks. Polymer's tests use chunks of 800 bytes.
+- **Proof size**: The cache holds up to 3,000 bytes.
+- **Compute**: Validation needs more than the default compute budget. Polymer's tests set a limit of 1,000,000 compute units.

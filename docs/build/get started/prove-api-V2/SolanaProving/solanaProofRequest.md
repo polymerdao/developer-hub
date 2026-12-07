@@ -5,14 +5,15 @@ sidebar_label: 'Request Solana Proof'
 
 # Generating a Solana Log Proof
 
-After your transaction has been confirmed on Solana, you'll need to request a state proof from Polymer's Prove API.
+After your transaction has been confirmed on Solana, you'll need to request a proof from Polymer's Prove API.
 
 ### Proof Request Endpoint
 
 The Prove API follows a JSON-RPC format:
 
 ```
-POST <https://proof.testnet.polymer.zone>
+POST https://api.polymer.zone/v1/          (mainnet)
+POST https://api.devnet.polymer.zone/v1/   (testnet)
 ```
 
 ### API Authentication
@@ -31,14 +32,13 @@ Here's the expected request format:
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "method": "polymer_requestProof",
+  "method": "proof_request",
   "params": [{
-    "srcChainId": 2, // Represents Solana within Polymer 
+    "srcChainId": 2,
     "txSignature": "YOUR_SOLANA_TRANSACTION_SIGNATURE",
     "programID": "YOUR_SOLANA_PROGRAM_ID"
   }]
 }
-
 ```
 
 Parameters:
@@ -49,30 +49,28 @@ Parameters:
 
 ### Proof Response and Polling
 
-The initial response will include a job ID:
+The initial response includes a job ID:
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "result": "167462"
+  "result": 167462
 }
-
 ```
 
-You'll need to poll for the proof using this job ID:
+Poll for the proof using this job ID:
 
 ```json
 {
   "jsonrpc": "2.0",
   "id": 1,
-  "method": "polymer_queryProof",
-  "params": ["167462"]
+  "method": "proof_query",
+  "params": [167462]
 }
-
 ```
 
-The response will eventually include the proof when ready:
+The response includes the proof when it is ready:
 
 ```json
 {
@@ -83,6 +81,6 @@ The response will eventually include the proof when ready:
     "proof": "BASE64_ENCODED_PROOF_DATA"
   }
 }
-
 ```
 
+See [API Endpoints](../api-endpoints.mdx) for the full request and response format.

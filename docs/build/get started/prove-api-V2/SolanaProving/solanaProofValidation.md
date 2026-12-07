@@ -31,7 +31,7 @@ function validateSolLogs(bytes calldata proof)
     - This is added for consistency in prover contract interfaces for EVM and Solana.
 - `logMessages`: The proven log messages that had the "Prove:" prefix
     - The `Prove: program: <id>,` part is removed. What is left is the text your program logged after it.
-    - A proof covers the messages joined together, not how they are split. Join them before you use them. See [Verifying the Message on EVM](https://docs.polymerlabs.org/docs/build/get%20started/prove-api-V2/SolanaProving/solanaEVMProving#verifying-the-message-on-evm).
+    - A proof covers the messages joined together, not how they are split. Join them before you use them. See [Verifying the Message on EVM](./solanaEVMProving.md#verifying-the-message-on-evm).
 
 :::warning
 **Critical Security Check**: The number of entries in `logMessages` and where each one starts and ends are not covered by the proof. If your contract reads the entries one by one instead of joining them and checking the exact length, one proven message can be split into several and parsed as messages your program never logged.
@@ -75,7 +75,7 @@ require(
     - A job ID is returned
     - Proof data (base64 encoded) is returned when the job is complete
 3. **Verify proof on EVM chain**
-    - Prover contract: see [contract info](https://docs.polymerlabs.org/docs/build/start/) for the address on your chain
+    - Prover contract: see [contract info](../../../start.mdx) for the address on your chain
     - **Verification Results:**
         - Source Chain ID: `2`
         - Program ID (hex): `0xfe7f434fab7a0492fd8f969a0a7a20a136bcbc3d3730791e6340af32ecbb1cd3`
@@ -148,4 +148,4 @@ contract SolanaKeyValueVerifier {
 }
 ```
 
-If the proof and the values arrive in separate calls, see [Proving First, Values Later](https://docs.polymerlabs.org/docs/build/get%20started/prove-api-V2/SolanaProving/solanaEVMProving#proving-first-values-later).
+If the proof and the values arrive in separate calls, see [Proving First, Values Later](./solanaEVMProving.md#proving-first-values-later).
