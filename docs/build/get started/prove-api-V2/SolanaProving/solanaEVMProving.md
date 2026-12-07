@@ -76,15 +76,15 @@ let hash = hashv(&[&hashv(&[memo.as_bytes()]).0, &nonce.to_be_bytes()]);
 ## Important Notes for Log Emission
 
 - **Program Identity**: The logs must be emitted directly from the program you want to validate, not from a CPI call to another program.
-- **Runtime Program ID**: Always use `ctx.program_id` in your logs - the program ID is set by the Solana runtime, so another program cannot log it as its own.
+- **Runtime Program ID**: Always use `ctx.program_id` in your logs. Polymer only proves a `Prove:` log that contains the requested `programID`, so a wrong or hardcoded ID makes the log unprovable.
 - **Hash, Not Values**: The provable log carries only the hash. The EVM contract receives the values as normal arguments and checks them against it. This keeps the proof small and the check cheap, whatever the size of the values.
 - **Caller Input**: Do not put text from a caller in a provable log. Hash it, as above.
-- **Log Size**: Keep logs reasonably sized (< 500 bytes) to ensure they fit in the transaction receipt.
+- **Log Size**: Keep the transaction's logs short. Solana cuts off logs past its limit, and Polymer cannot prove a transaction whose logs were cut off.
 - **Multiple Logs**: You can emit multiple logs with the "Prove:" prefix in a single transaction, but this increases proof payload size. One provable log per transaction is simpler to verify. See [Verifying the Message on EVM](#verifying-the-message-on-evm).
 - **Transaction Success**: Only logs from successful transactions can be proven.
 
 :::info Security Note:
-This runtime program ID verification gives Solana logs the same program attribution that EVM events have. A fixed-length hash keeps the check on EVM chains simple and exact.
+Polymer only takes a `Prove:` log from the program that was running when it was logged, so another program, including one you call through CPI, cannot log as yours. This gives Solana logs the same program attribution that EVM events have. A fixed-length hash keeps the check on EVM chains simple and exact.
 :::
 
 ## Verifying the Message on EVM
@@ -150,6 +150,7 @@ function prove(bytes calldata proof) external {
     require(joined.length == 44, "Unexpected message length");
 
     // No values to compare with yet, so read the hash out of the message.
+    // Base64.decode needs OpenZeppelin Contracts 5.5 or later.
     bytes memory decoded = Base64.decode(string(joined));
     require(decoded.length == 32, "Unexpected message length");
     proven[bytes32(decoded)] = true;
@@ -171,15 +172,12 @@ In both patterns the caller reads the values off-chain: from its own records, fr
 If your program logs more than one provable message in a transaction, the joined text is 44 characters per message, in the order they were logged. Check each 44-character piece the same way. This only works if every provable message your program logs is 44 characters, so require the joined length to be an exact multiple of 44.
 
 ## Program Attribution
-Including the runtime program ID binds each log to the program that emitted it, similar to how EVM events are bound to their emitting contract. It is checked at three levels:
+Each log is bound to the program that emitted it, similar to how EVM events are bound to their emitting contract:
 
-- Log-level: Program ID embedded within the log message (set by the Solana runtime)
-- Request-level: Program ID specified in the proof request (explicit program targeting)
-- Validation-level: The program ID returned by the prover contract must be the program you trust
+- **When the proof is built**: Polymer reads the transaction's logs and only takes a `Prove:` log written by the requested program while it was running. A log written by another program, including one it calls through CPI, is not taken. The log must also contain the requested program ID, which `ctx.program_id` gives you.
+- **When the proof is validated**: `validateSolLogs` returns the program ID, and your contract must check it is the program you trust.
 
 **What this provides:**
-- `ctx.program_id` is provided by Solana's runtime and cannot be spoofed
-- Even if an attacker deploys identical code, they get a different program address
-- Creates cryptographic proof of which exact program emitted the log
-- Prevents another program, including through CPI, from emitting logs that validate as yours
+- Even if an attacker deploys identical code, they get a different program ID
+- Another program, including through CPI, cannot emit logs that validate as yours
 - A fixed-length hash gives an exact check of the event data on EVM chains

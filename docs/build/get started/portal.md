@@ -78,7 +78,7 @@ curl -X POST <https://api.polymer.zone/v1/> \\
         "jsonrpc": "2.0",
         "id": 1,
         "method": "proof_query",
-        "params": ["123456"]
+        "params": [123456]
       }'
 
 ```

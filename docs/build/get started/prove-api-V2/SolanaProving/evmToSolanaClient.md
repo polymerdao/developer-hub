@@ -5,94 +5,119 @@ sidebar_label: 'Proving EVM Events: Client Integration'
 
 # Prover Application CPI Client Guide
 
-## Key Components for Proof Loading
+This page shows the client side of [Proving EVM Events on Solana](./evmToSolanaProgram.md). The examples use Anchor's TypeScript client. `myProgram` is your program, with the `call_load_proof` and `call_validate_event` instructions from that guide.
 
-### 1. Proof Preparation and Chunking
-
-```tsx
-// Decode base64-encoded proof into binary format
-const proofBuffer = Buffer.from(base64EncodedProof, 'base64');
-console.log(`Decoded proof length: ${proofBuffer.length} bytes`);
-
-// Split the proof into manageable chunks
-const MAX_CHUNK_SIZE = 800; // Stay under transaction size limits
-const chunks: Buffer[] = [];
-for (let i = 0; i < proofBuffer.length; i += MAX_CHUNK_SIZE) {
-  chunks.push(proofBuffer.slice(i, Math.min(i + MAX_CHUNK_SIZE, proofBuffer.length)));
-}
-console.log(`Split proof into ${chunks.length} chunks:`);
-chunks.forEach((chunk, i) => console.log(`  Chunk ${i+1}: ${chunk.length} bytes`));
-```
-
-### 2. Cache Account PDA Derivation
+## Setup
 
 ```tsx
-// Derive the cache account PDA from the wallet's public key
-const [cachePDA] = anchor.web3.PublicKey.findProgramAddressSync(
-  [wallet.publicKey.toBuffer()],
+import * as anchor from "@coral-xyz/anchor";
+import { ComputeBudgetProgram, PublicKey } from "@solana/web3.js";
+
+// Polymer Prover v1.0.4 on Solana mainnet
+const POLYMER_PROVER_ID = new PublicKey("CdvSq48QUukYuMczgZAVNZrwcHNshBdtqrjW26sQiGPs");
+
+// Polymer Prover publishes its IDL on-chain
+const idl = await anchor.Program.fetchIdl(POLYMER_PROVER_ID, provider);
+const polymerProver = new anchor.Program(idl, provider);
+
+const authority = wallet.publicKey;
+const [cachePDA] = PublicKey.findProgramAddressSync(
+  [Buffer.from("cache"), authority.toBuffer()],
   POLYMER_PROVER_ID
 );
-console.log(`Using cache PDA: ${cachePDA.toString()}`);
-```
-
-| Common Errors | Description | Resolution |
-| --- | --- | --- |
-| `Transaction too large` | Chunk size exceeds limit | Reduce chunk size (max 800 bytes recommended) |
-| `Block height exceeded` | Sequence issue | Add delays between transactions |
-| `Account ownership error` | Wrong PDA derivation | Check PDA seed and POLYMER_PROVER_ID |
-| `Out of memory` | Proof too large | Ensure uniform chunking across the entire proof |
-
-## Key Components for Validation
-
-### 1. Account Preparation with Internal Account
-
-```tsx
-// Derive the cache account PDA - same derivation used in load-proof
-const [cachePDA] = anchor.web3.PublicKey.findProgramAddressSync(
-  [wallet.publicKey.toBuffer()],
+const [resultPDA] = PublicKey.findProgramAddressSync(
+  [Buffer.from("result"), authority.toBuffer()],
   POLYMER_PROVER_ID
 );
-
-// Derive the internal account PDA
-const [internalPDA] = anchor.web3.PublicKey.findProgramAddressSync(
+const [internalPDA] = PublicKey.findProgramAddressSync(
   [Buffer.from("internal")],
   POLYMER_PROVER_ID
 );
 ```
 
-### 2. Compute Budget Allocation
+## 1. Create Accounts
+
+Once per user, before the first proof. This creates the cache and result accounts. The authority pays the rent.
 
 ```tsx
-// CRITICAL: Set higher compute budget limits for validation
-const modifyComputeUnits = anchor.web3.ComputeBudgetProgram.setComputeUnitLimit({
-  units: 1_400_000 // Proof validation is very compute intensive
-});
-
-// Add priority fee to improve transaction confirmation speed
-const addPriorityFee = anchor.web3.ComputeBudgetProgram.setComputeUnitPrice({
-  microLamports: 10_000
-});
+await polymerProver.methods
+  .createAccounts()
+  .accounts({ authority })
+  .rpc();
 ```
 
-| Common Errors | Description | Resolution |
+## 2. Load the Proof in Chunks
+
+```tsx
+// The API returns the proof base64-encoded
+const proof = Buffer.from(base64EncodedProof, "base64");
+
+const CHUNK_SIZE = 800; // Stays under Solana's transaction size limit
+for (let start = 0; start < proof.length; start += CHUNK_SIZE) {
+  await myProgram.methods
+    .callLoadProof(proof.subarray(start, start + CHUNK_SIZE))
+    .accounts({
+      authority,
+      cacheAccount: cachePDA,
+    })
+    .rpc();
+}
+```
+
+Send the chunks in order and wait for each one to confirm. If loading stops halfway, clear the cache and start again:
+
+```tsx
+await polymerProver.methods
+  .clearProofCache()
+  .accounts({ authority })
+  .rpc();
+```
+
+## 3. Validate
+
+```tsx
+await myProgram.methods
+  .callValidateEvent()
+  .preInstructions([
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 1_000_000 }),
+  ])
+  .accounts({
+    authority,
+    cacheAccount: cachePDA,
+    resultAccount: resultPDA,
+    internal: internalPDA,
+  })
+  .rpc();
+```
+
+Validation clears the cache, so the accounts are ready for the next proof.
+
+## 4. Close Accounts (Optional)
+
+Closes the cache and result accounts and returns the rent to the authority.
+
+```tsx
+await polymerProver.methods
+  .closeAccounts()
+  .accounts({ authority })
+  .rpc();
+```
+
+## Common Errors
+
+| Error | Cause | Resolution |
 | --- | --- | --- |
-| `Exceeded compute units` | Not enough compute budget | Set compute unit limit to 1.4M (Solana's per-transaction maximum) |
-| `Account not initialized` | Cache account doesn't exist | Call load_proof first to create it |
-| `AccountDiscriminatorMismatch` | Wrong account structure | Use correct PDA derivation |
-| `Missing return data` | CPI call failed | Ensure all accounts are passed correctly |
+| `Transaction too large` | Chunk too large | Use smaller chunks (800 bytes works) |
+| `Block height exceeded` | The transaction's blockhash expired before it landed | Send it again with a fresh blockhash |
+| `AccountNotInitialized` | The cache or result account does not exist | Call `create_accounts` first |
+| `already in use` on `create_accounts` | The accounts already exist | Skip this step |
+| `Exceeded compute units` | Compute limit too low | Raise the compute unit limit on the validate transaction |
+| `is_valid` is `false` | The proof failed validation | Read `error_message` in the result account. If the proof was loaded only partly or twice, clear the cache and load it again |
 
 ## PDA Reference
 
-### Cache Account PDA
-
-The Polymer Prover **automatically creates** a Cache Account PDA when you call `load_proof` if it doesn't already exist. This is a key feature to understand:
-
-- **PDA Derivation**: `[authority.key().as_ref()]` with Polymer Prover as the owner
-- **Authority**: Typically the user/wallet who initiated the transaction
-- **Automatic Creation**: No need to create this PDA yourself - the Polymer Prover handles this
-
-### Internal Account PDA
-
-- **PDA Derivation**: `[b"internal"]` with Polymer Prover as the owner
-- **Already Initialized**: This account is already initialized on devnet/mainnet
-- **Global Account**: Shared across all users of the Polymer Prover
+| Account | Seeds | Notes |
+| --- | --- | --- |
+| Cache | `[b"cache", authority]` | Created by `create_accounts`. Holds up to 3,000 bytes of proof |
+| Result | `[b"result", authority]` | Created by `create_accounts`. Holds the last validation result |
+| Internal | `[b"internal"]` | Global. Already initialized by Polymer |
